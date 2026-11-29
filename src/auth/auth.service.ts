@@ -234,7 +234,11 @@ export class AuthService {
       throw new UnauthorizedException('Esta conta está bloqueada.');
     }
 
-    await this.ensureRegistrationVehicle(\n      adminClient,\n      signedIn.data.user,\n      profile.data.tipo_perfil,\n    );
+    await this.ensureRegistrationVehicle(
+      adminClient,
+      signedIn.data.user,
+      profile.data.tipo_perfil,
+    );
 
     return this.toAuthResponse(
       profile.data,
