@@ -88,41 +88,45 @@ describe('RidesService', () => {
   });
 
   it('paginates all ride records when the admin summary exceeds 1,000 rows', async () => {
-    const rideRows = Array.from({ length: 1001 }, (_, index) => ({
-      status: 'CONCLUIDA',
-      valor_total: 2500,
-      valor_comissao: 500,
-      criado_em: '2026-11-10T12:00:00.000Z',
-    }));
-    const requestedRanges: Array<[number, number]> = [];
-    const client: any = {
-      from: jest.fn((table: string) => {
-        const query: any = {};
-        query.select = jest.fn(() => query);
-        query.order = jest.fn(() => query);
-        query.eq = jest.fn(() => query);
-        query.range = jest.fn(async (from: number, to: number) => {
-          if (table === 'corridas') requestedRanges.push([from, to]);
-          const rows = table === 'corridas'
-            ? rideRows
-            : [];
-          return { data: rows.slice(from, to + 1), error: null };
-        });
-        return query;
-      }),
-    };
-    supabase.getClient.mockReturnValue(client);
-    const admin = { sub: 'admin-1', email: 'a@example.com', role: 'admin' as const };
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-10T12:00:00.000Z'));
+    try {
+      const rideRows = Array.from({ length: 1001 }, (_, index) => ({
+        status: 'CONCLUIDA',
+        valor_total: 2500,
+        valor_comissao: 500,
+        criado_em: '2026-11-10T12:00:00.000Z',
+      }));
+      const requestedRanges: Array<[number, number]> = [];
+      const client: any = {
+        from: jest.fn((table: string) => {
+          const query: any = {};
+          query.select = jest.fn(() => query);
+          query.order = jest.fn(() => query);
+          query.eq = jest.fn(() => query);
+          query.range = jest.fn(async (from: number, to: number) => {
+            if (table === 'corridas') requestedRanges.push([from, to]);
+            const rows = table === 'corridas' ? rideRows : [];
+            return { data: rows.slice(from, to + 1), error: null };
+          });
+          return query;
+        }),
+      };
+      supabase.getClient.mockReturnValue(client);
+      const admin = { sub: 'admin-1', email: 'a@example.com', role: 'admin' as const };
 
-    const result = await service.adminSummary(admin);
+      const result = await service.adminSummary(admin);
 
-    expect(requestedRanges).toEqual([[0, 999], [1000, 1999]]);
-    expect(result.rides).toMatchObject({ total: 1001, completed: 1001 });
-    expect(result.weeklyActivity.find((day) => day.date === '2026-11-10')).toMatchObject({
-      total: 1001,
-      completed: 1001,
-      cancelled: 0,
-    });
+      expect(requestedRanges).toEqual([[0, 999], [1000, 1999]]);
+      expect(result.rides).toMatchObject({ total: 1001, completed: 1001 });
+      expect(result.weeklyActivity.find((day) => day.date === '2026-11-10')).toMatchObject({
+        total: 1001,
+        completed: 1001,
+        cancelled: 0,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('builds exactly seven UTC activity days and excludes records outside the date window', async () => {
