@@ -211,14 +211,14 @@ export class AuthService {
       throw new UnauthorizedException('Perfil de usuário não encontrado. Se acabou de confirmar o e-mail, solicite novamente a confirmação ou contacte o suporte.');
     }
 
-    await this.ensureRegistrationVehicle(adminClient, signedIn.data.user);
-
     if (profile.data.status_conta === 'BLOQUEADO') {
       await this.supabase
         .getClient()
         .auth.admin.signOut(signedIn.data.session.access_token);
       throw new UnauthorizedException('Esta conta está bloqueada.');
     }
+
+    await this.ensureRegistrationVehicle(adminClient, signedIn.data.user);
 
     return this.toAuthResponse(
       profile.data,
