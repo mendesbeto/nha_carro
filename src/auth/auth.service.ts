@@ -159,7 +159,7 @@ export class AuthService {
     }
 
     // Vehicle creation is completed after the owner confirms the email and signs in.
-    // The registration details are kept in Auth user_metadata so transient profile
+    // The registration details are kept in trusted Auth app_metadata so transient profile
     // or vehicle write failures can be recovered without deleting an Auth identity.
 
     // Keep the profile if email delivery fails. This allows the user to request
