@@ -104,6 +104,112 @@ describe('AuthService', () => {
     expect(result.message).toContain('Se existir uma conta pendente');
   });
 
+  it('repairs a missing profile only after the email is confirmed', async () => {
+    const profile = {
+      id: 'user-recovered',
+      nome: 'Beto',
+      telefone: '+2459000000',
+      tipo_perfil: 'PASSAGEIRO',
+      status_conta: 'ATIVO',
+    };
+    const missingProfile = makeChain({ data: null, error: null });
+    const recoveredProfile = makeChain({ data: profile, error: null });
+    const insertProfile = makeChain({ data: { id: 'user-recovered' }, error: null });
+    const authClient: any = {
+      auth: {
+        signInWithPassword: jest.fn().mockResolvedValue({
+          data: {
+            user: {
+              id: 'user-recovered',
+              email: 'beto@example.com',
+              email_confirmed_at: '2026-11-20T10:00:00Z',
+              user_metadata: {
+                full_name: 'Beto',
+                registration_phone: '+2459000000',
+                registration_role: 'passenger',
+              },
+            },
+            session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+          },
+          error: null,
+        }),
+      },
+      from: jest.fn()
+        .mockReturnValueOnce(missingProfile)
+        .mockReturnValueOnce(recoveredProfile),
+    };
+    const adminClient: any = {
+      from: jest.fn(() => insertProfile),
+    };
+    supabase.getAuthClient.mockReturnValue(authClient);
+    supabase.getClient.mockReturnValue(adminClient);
+
+    const result = await auth.login({ email: 'beto@example.com', password: 'secret123' });
+
+    expect(adminClient.from).toHaveBeenCalledWith('usuarios');
+    expect(insertProfile.insert).toHaveBeenCalledWith({
+      id: 'user-recovered',
+      nome: 'Beto',
+      telefone: '+2459000000',
+      tipo_perfil: 'PASSAGEIRO',
+    });
+    expect(result).toMatchObject({ id: 'user-recovered', role: 'passenger' });
+  });
+
+  it('retries creation of a missing driver vehicle after confirmed login', async () => {
+    const profile = makeChain({
+      data: {
+        id: 'driver-1',
+        nome: 'Motorista',
+        telefone: '+2459000001',
+        tipo_perfil: 'MOTORISTA',
+        status_conta: 'ATIVO',
+      },
+      error: null,
+    });
+    const missingVehicle = makeChain({ data: null, error: null });
+    const insertedVehicle = makeChain({ data: { motorista_id: 'driver-1' }, error: null });
+    const authClient: any = {
+      auth: {
+        signInWithPassword: jest.fn().mockResolvedValue({
+          data: {
+            user: {
+              id: 'driver-1',
+              email: 'driver@example.com',
+              email_confirmed_at: '2026-11-20T10:00:00Z',
+              user_metadata: {
+                registration_role: 'driver',
+                registration_vehicle: 'Toyota Corolla',
+                registration_plate: 'AA-00-BB',
+              },
+            },
+            session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+          },
+          error: null,
+        }),
+      },
+      from: jest.fn(() => profile),
+    };
+    const adminClient: any = {
+      from: jest.fn()
+        .mockReturnValueOnce(missingVehicle)
+        .mockReturnValueOnce(insertedVehicle),
+    };
+    supabase.getAuthClient.mockReturnValue(authClient);
+    supabase.getClient.mockReturnValue(adminClient);
+
+    const result = await auth.login({ email: 'driver@example.com', password: 'secret123' });
+
+    expect(insertedVehicle.insert).toHaveBeenCalledWith({
+      motorista_id: 'driver-1',
+      placa: 'AA-00-BB',
+      marca_modelo: 'Toyota Corolla',
+      cor: 'Não informada',
+      categoria: 'TAXI_TRADICIONAL',
+    });
+    expect(result).toMatchObject({ id: 'driver-1', role: 'driver' });
+  });
+
   it('rejects invalid login credentials', async () => {
     const client = { auth: { signInWithPassword: jest.fn().mockResolvedValue({ data: { user: null, session: null }, error: { message: 'Invalid login credentials' } }) } };
     supabase.getAuthClient.mockReturnValue(client);
