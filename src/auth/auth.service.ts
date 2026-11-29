@@ -82,13 +82,7 @@ export class AuthService {
       password: dto.password,
       options: {
         redirectTo,
-        data: {
-          full_name: name,
-          registration_phone: dto.telefone.trim(),
-          registration_role: dto.role,
-          registration_vehicle: dto.vehicle?.trim() ?? '',
-          registration_plate: dto.plate?.trim() ?? '',
-        },
+        data: { full_name: name },
       },
     });
 
@@ -106,6 +100,28 @@ export class AuthService {
     }
 
     const authUser = generated.data.user;
+    const registrationMetadata = await client.auth.admin.updateUserById(
+      authUser.id,
+      {
+        app_metadata: {
+          ...(authUser.app_metadata ?? {}),
+          registration: {
+            full_name: name,
+            phone: dto.telefone.trim(),
+            role: dto.role,
+            vehicle: dto.vehicle?.trim() ?? '',
+            plate: dto.plate?.trim() ?? '',
+          },
+        },
+      },
+    );
+
+    if (registrationMetadata.error) {
+      throw new InternalServerErrorException(
+        'Não foi possível preparar a recuperação segura do registo. Solicite novamente a confirmação antes de tentar iniciar sessão.',
+      );
+    }
+
     const profile = await client
       .from('usuarios')
       .insert({
@@ -218,7 +234,7 @@ export class AuthService {
       throw new UnauthorizedException('Esta conta está bloqueada.');
     }
 
-    await this.ensureRegistrationVehicle(adminClient, signedIn.data.user);
+    await this.ensureRegistrationVehicle(\n      adminClient,\n      signedIn.data.user,\n      profile.data.tipo_perfil,\n    );
 
     return this.toAuthResponse(
       profile.data,
@@ -293,19 +309,21 @@ export class AuthService {
     user: {
       id: string;
       email_confirmed_at?: string | null;
-      user_metadata?: Record<string, unknown>;
+      app_metadata?: Record<string, unknown>;
     },
   ): Promise<void> {
-    const metadata = user.user_metadata ?? {};
-    const name = typeof metadata.full_name === 'string' ? metadata.full_name.trim() : '';
-    const phone =
-      typeof metadata.registration_phone === 'string'
-        ? metadata.registration_phone.trim()
-        : '';
-    const role = metadata.registration_role;
+    const registration = user.app_metadata?.registration;
+    const payload =
+      registration && typeof registration === 'object'
+        ? (registration as Record<string, unknown>)
+        : {};
+    const name =
+      typeof payload.full_name === 'string' ? payload.full_name.trim() : '';
+    const phone = typeof payload.phone === 'string' ? payload.phone.trim() : '';
+    const role = payload.role;
 
-    // Only confirmed identities carrying the restricted passenger/driver
-    // registration payload can be repaired. User metadata can never grant admin.
+    // Authorization-relevant registration data comes only from app_metadata,
+    // which clients cannot edit. A user_metadata role is never trusted here.
     if (
       !user.email_confirmed_at ||
       !name ||
@@ -353,16 +371,23 @@ export class AuthService {
     client: ReturnType<SupabaseService['getClient']>,
     user: {
       id: string;
-      user_metadata?: Record<string, unknown>;
+      app_metadata?: Record<string, unknown>;
     },
+    profileRole: 'PASSAGEIRO' | 'MOTORISTA' | 'ADMIN',
   ): Promise<void> {
-    const metadata = user.user_metadata ?? {};
+    if (profileRole !== 'MOTORISTA') return;
+
+    const registration = user.app_metadata?.registration;
+    const payload =
+      registration && typeof registration === 'object'
+        ? (registration as Record<string, unknown>)
+        : {};
     if (
-      metadata.registration_role !== 'driver' ||
-      typeof metadata.registration_vehicle !== 'string' ||
-      !metadata.registration_vehicle.trim() ||
-      typeof metadata.registration_plate !== 'string' ||
-      !metadata.registration_plate.trim()
+      payload.role !== 'driver' ||
+      typeof payload.vehicle !== 'string' ||
+      !payload.vehicle.trim() ||
+      typeof payload.plate !== 'string' ||
+      !payload.plate.trim()
     ) {
       return;
     }
@@ -384,8 +409,8 @@ export class AuthService {
       .from('veiculos_motoristas')
       .insert({
         motorista_id: user.id,
-        placa: metadata.registration_plate.trim(),
-        marca_modelo: metadata.registration_vehicle.trim(),
+        placa: payload.plate.trim(),
+        marca_modelo: payload.vehicle.trim(),
         cor: 'Não informada',
         categoria: 'TAXI_TRADICIONAL',
       })
