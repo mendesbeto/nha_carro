@@ -26,12 +26,13 @@ describe('AuthService', () => {
   });
 
   it('registers a passenger and sends an email confirmation without creating a session', async () => {
+    const phoneLookup = makeChain({ data: null, error: null });
     const profile = makeChain({ data: { id: 'user-1', nome: 'Beto', telefone: '+2459000000', tipo_perfil: 'PASSAGEIRO' }, error: null });
     const adminClient: any = {
       auth: {
         admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' }, properties: { action_link: 'https://example.test/confirm' } }, error: null }), deleteUser: jest.fn() },
       },
-      from: jest.fn(() => profile),
+      from: jest.fn().mockReturnValueOnce(phoneLookup).mockReturnValueOnce(profile),
     };
     supabase.getClient.mockReturnValue(adminClient);
 
@@ -68,19 +69,23 @@ describe('AuthService', () => {
   });
 
   it('rejects registration when the email already exists', async () => {
-    const client = { auth: { admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: null }, error: { status: 422, message: 'User already registered' } }) } } };
+    const client = {
+      auth: { admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: null }, error: { status: 422, message: 'User already registered' } }) } },
+      from: jest.fn(() => makeChain({ data: null, error: null })),
+    };
     supabase.getClient.mockReturnValue(client);
 
     await expect(auth.register({ name: 'Beto', email: 'beto@example.com', telefone: '+2459000000', password: 'secret123', role: 'passenger' })).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('keeps the profile when the confirmation email delivery fails', async () => {
+    const phoneLookup = makeChain({ data: null, error: null });
     const profile = makeChain({ data: { id: 'user-1', nome: 'Beto', telefone: '+2459000000', tipo_perfil: 'PASSAGEIRO' }, error: null });
     const client: any = {
       auth: {
         admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' }, properties: { action_link: 'https://example.test/confirm' } }, error: null }) },
       },
-      from: jest.fn(() => profile),
+      from: jest.fn().mockReturnValueOnce(phoneLookup).mockReturnValueOnce(profile),
     };
     supabase.getClient.mockReturnValue(client);
     emailService.sendSignupConfirmationEmail.mockRejectedValue(new Error('Resend unavailable'));
@@ -192,7 +197,7 @@ describe('AuthService', () => {
           error: null,
         }),
       },
-      from: jest.fn(() => profile),
+      from: jest.fn().mockReturnValueOnce(phoneLookup).mockReturnValueOnce(profile),
     };
     const adminClient: any = {
       from: jest.fn()
@@ -254,6 +259,7 @@ describe('AuthService', () => {
   });
 
   it('does not delete an Auth identity when profile creation fails', async () => {
+    const phoneLookup = makeChain({ data: null, error: null });
     const profile = makeChain({ data: null, error: { code: '23505', message: 'duplicate phone' } });
     const deleteUser = jest.fn().mockResolvedValue({ error: null });
     const client: any = {
@@ -267,7 +273,10 @@ describe('AuthService', () => {
   });
 
   it('maps unexpected registration failure to a server error', async () => {
-    const client = { auth: { admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: null }, error: { status: 500, message: 'Auth unavailable' } }) } } };
+    const client = {
+      auth: { admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: null }, error: { status: 500, message: 'Auth unavailable' } }) } },
+      from: jest.fn(() => makeChain({ data: null, error: null })),
+    };
     supabase.getClient.mockReturnValue(client);
 
     await expect(auth.register({ name: 'Beto', email: 'beto@example.com', telefone: '+2459000000', password: 'secret123', role: 'passenger' })).rejects.toBeInstanceOf(InternalServerErrorException);
