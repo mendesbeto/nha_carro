@@ -76,6 +76,20 @@ export class AuthService {
       if (listed.data.users.length < perPage) break;
     }
 
+    const existingPhone = await client
+      .from('usuarios')
+      .select('id')
+      .eq('telefone', dto.telefone.trim())
+      .maybeSingle();
+    if (existingPhone.error) {
+      throw new InternalServerErrorException(
+        'Não foi possível validar o telefone para o registo.',
+      );
+    }
+    if (existingPhone.data) {
+      throw new ConflictException('Este telefone já está associado a outra conta.');
+    }
+
     const generated = await client.auth.admin.generateLink({
       type: 'signup',
       email,
