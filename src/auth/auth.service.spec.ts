@@ -197,7 +197,7 @@ describe('AuthService', () => {
           error: null,
         }),
       },
-      from: jest.fn().mockReturnValueOnce(phoneLookup).mockReturnValueOnce(profile),
+      from: jest.fn(() => profile),
     };
     const adminClient: any = {
       from: jest.fn()
@@ -264,7 +264,7 @@ describe('AuthService', () => {
     const deleteUser = jest.fn().mockResolvedValue({ error: null });
     const client: any = {
       auth: { admin: { listUsers: jest.fn().mockResolvedValue({ data: { users: [] }, error: null }), updateUserById: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null }), generateLink: jest.fn().mockResolvedValue({ data: { user: { id: 'user-1' }, properties: { action_link: 'https://example.test/confirm' } }, error: null }), deleteUser } },
-      from: jest.fn(() => profile),
+      from: jest.fn().mockReturnValueOnce(phoneLookup).mockReturnValueOnce(profile),
     };
     supabase.getClient.mockReturnValue(client);
 
