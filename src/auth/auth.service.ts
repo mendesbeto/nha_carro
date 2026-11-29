@@ -82,7 +82,13 @@ export class AuthService {
       password: dto.password,
       options: {
         redirectTo,
-        data: { full_name: name },
+        data: {
+          full_name: name,
+          registration_phone: dto.telefone.trim(),
+          registration_role: dto.role,
+          registration_vehicle: dto.vehicle?.trim() ?? '',
+          registration_plate: dto.plate?.trim() ?? '',
+        },
       },
     });
 
@@ -122,14 +128,9 @@ export class AuthService {
       );
     }
 
-    try {
-      await this.saveVehicleIfProvided(client, dto, authUser.id);
-    } catch (error) {
-      // Roll back only the profile/vehicle rows created in this attempt.
-      await client.from('veiculos_motoristas').delete().eq('motorista_id', authUser.id);
-      await client.from('usuarios').delete().eq('id', authUser.id);
-      throw error;
-    }
+    // Vehicle creation is completed after the owner confirms the email and signs in.
+    // The registration details are kept in Auth user_metadata so transient profile
+    // or vehicle write failures can be recovered without deleting an Auth identity.
 
     // Keep the profile if email delivery fails. This allows the user to request
     // another confirmation without creating a second profile or Auth identity.
@@ -190,15 +191,28 @@ export class AuthService {
       throw new UnauthorizedException('Credenciais inválidas.');
     }
 
-    const profile = await authClient
+    const adminClient = this.supabase.getClient();
+    let profile = await authClient
       .from('usuarios')
       .select('id, nome, telefone, tipo_perfil, status_conta')
       .eq('id', signedIn.data.user.id)
       .maybeSingle();
 
-    if (profile.error || !profile.data) {
-      throw new UnauthorizedException('Perfil de usuário não encontrado.');
+    if (!profile.error && !profile.data && signedIn.data.user.email_confirmed_at) {
+      await this.recoverConfirmedRegistration(adminClient, signedIn.data.user);
+      profile = await authClient
+        .from('usuarios')
+        .select('id, nome, telefone, tipo_perfil, status_conta')
+        .eq('id', signedIn.data.user.id)
+        .maybeSingle();
     }
+
+    if (profile.error || !profile.data) {
+      throw new UnauthorizedException('Perfil de usuário não encontrado. Se acabou de confirmar o e-mail, solicite novamente a confirmação ou contacte o suporte.');
+    }
+
+    await this.ensureRegistrationVehicle(adminClient, signedIn.data.user);
+
     if (profile.data.status_conta === 'BLOQUEADO') {
       await this.supabase
         .getClient()
@@ -274,27 +288,126 @@ export class AuthService {
     return this.toPublicUser(result.data, payload.email);
   }
 
-  private async saveVehicleIfProvided(
+  private async recoverConfirmedRegistration(
     client: ReturnType<SupabaseService['getClient']>,
-    dto: RegisterDto,
-    userId: string,
+    user: {
+      id: string;
+      email_confirmed_at?: string | null;
+      user_metadata?: Record<string, unknown>;
+    },
   ): Promise<void> {
-    if (dto.role !== 'driver' || !dto.vehicle?.trim() || !dto.plate?.trim()) {
+    const metadata = user.user_metadata ?? {};
+    const name = typeof metadata.full_name === 'string' ? metadata.full_name.trim() : '';
+    const phone =
+      typeof metadata.registration_phone === 'string'
+        ? metadata.registration_phone.trim()
+        : '';
+    const role = metadata.registration_role;
+
+    // Only confirmed identities carrying the restricted passenger/driver
+    // registration payload can be repaired. User metadata can never grant admin.
+    if (
+      !user.email_confirmed_at ||
+      !name ||
+      !phone ||
+      (role !== 'passenger' && role !== 'driver')
+    ) {
+      throw new UnauthorizedException(
+        'O registo desta conta está incompleto. Contacte o suporte para concluir a ativação.',
+      );
+    }
+
+    const inserted = await client
+      .from('usuarios')
+      .insert({
+        id: user.id,
+        nome: name,
+        telefone: phone,
+        tipo_perfil: ROLE_TO_DATABASE[role],
+      })
+      .select('id')
+      .single();
+
+    if (inserted.error) {
+      // A concurrent login may have completed the same insert. Confirm by id
+      // before treating a unique-constraint response as a real conflict.
+      const existing = await client
+        .from('usuarios')
+        .select('id')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (existing.error || !existing.data) {
+        if (inserted.error.code === '23505') {
+          throw new ConflictException(
+            'O telefone informado já está associado a outra conta. Contacte o suporte para corrigir o registo.',
+          );
+        }
+        throw new InternalServerErrorException(
+          'Não foi possível recuperar o perfil desta conta.',
+        );
+      }
+    }
+  }
+
+  private async ensureRegistrationVehicle(
+    client: ReturnType<SupabaseService['getClient']>,
+    user: {
+      id: string;
+      user_metadata?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const metadata = user.user_metadata ?? {};
+    if (
+      metadata.registration_role !== 'driver' ||
+      typeof metadata.registration_vehicle !== 'string' ||
+      !metadata.registration_vehicle.trim() ||
+      typeof metadata.registration_plate !== 'string' ||
+      !metadata.registration_plate.trim()
+    ) {
       return;
     }
 
-    const result = await client.from('veiculos_motoristas').insert({
-      motorista_id: userId,
-      placa: dto.plate.trim(),
-      marca_modelo: dto.vehicle.trim(),
-      cor: 'Não informada',
-      categoria: 'TAXI_TRADICIONAL',
-    });
+    const existing = await client
+      .from('veiculos_motoristas')
+      .select('motorista_id')
+      .eq('motorista_id', user.id)
+      .maybeSingle();
 
-    if (result.error) {
+    if (existing.error) {
       throw new InternalServerErrorException(
-        'Não foi possível cadastrar o veículo.',
+        'Não foi possível validar o veículo desta conta.',
       );
+    }
+    if (existing.data) return;
+
+    const inserted = await client
+      .from('veiculos_motoristas')
+      .insert({
+        motorista_id: user.id,
+        placa: metadata.registration_plate.trim(),
+        marca_modelo: metadata.registration_vehicle.trim(),
+        cor: 'Não informada',
+        categoria: 'TAXI_TRADICIONAL',
+      })
+      .select('motorista_id')
+      .single();
+
+    if (inserted.error) {
+      const afterInsert = await client
+        .from('veiculos_motoristas')
+        .select('motorista_id')
+        .eq('motorista_id', user.id)
+        .maybeSingle();
+      if (afterInsert.error || !afterInsert.data) {
+        if (inserted.error.code === '23505') {
+          throw new ConflictException(
+            'A matrícula informada já está associada a outro veículo. Contacte o suporte.',
+          );
+        }
+        throw new InternalServerErrorException(
+          'Não foi possível concluir o cadastro do veículo. Tente novamente.',
+        );
+      }
     }
   }
 
